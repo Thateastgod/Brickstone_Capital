@@ -1,0 +1,282 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model User {
+  id            String    @id @default(cuid())
+  username      String    @unique
+  email         String    @unique
+  password_hash String
+  investor_id   String    @unique
+  kycStatus     String    @default("UNVERIFIED") // UNVERIFIED, PENDING, VERIFIED
+  twoFactorEnabled Boolean @default(false)
+  
+  wallets       Wallet[]
+  investments   Investment[]
+  profitLedgers ProfitLedger[]
+  tickets       Ticket[]
+  audit_logs    AuditLog[]
+  ticket_messages TicketMessage[]
+  
+  sent_officer_messages      OfficerMessage[] @relation("SentOfficerMessages")
+  received_officer_messages  OfficerMessage[] @relation("ReceivedOfficerMessages")
+
+  // Personal Info
+  first_name    String?
+  last_name     String?
+  phone         String?   @unique
+  date_of_birth DateTime?
+  
+  // Address
+  address_street  String?
+  address_city    String?
+  address_state   String?
+  address_zip     String?
+  address_country String? // Separate from the administrative 'country' or keep one? I'll use `country` for residence.
+  
+  // Admin / Compliance Fields
+  country             String? // Legal/Tax Residence
+  document_delivery_method String @default("EMAIL") // EMAIL or HOME
+  account_status      String    @default("ACTIVE") // ACTIVE, SUSPENDED, FROZEN, CLOSED
+  withdrawal_locked   Boolean   @default(false)
+  investing_locked    Boolean   @default(false)
+  risk_level          String    @default("LOW") // LOW, MEDIUM, HIGH, CRITICAL
+  
+  // KYC Document Fields
+  kyc_document_type   String?   // SSN, DRIVERS_LICENSE
+  kyc_document_url    String?   // Vercel Blob URL
+  
+  // Deed of Contract Fields
+  contract_status     String    @default("NOT_UPLOADED") // NOT_UPLOADED, PENDING_VERIFICATION, VERIFIED
+  signed_contract_url String?   // Vercel Blob URL
+  
+  account_officer_id  String?
+  account_officer     User?     @relation("AccountOfficer", fields: [account_officer_id], references: [id])
+  assigned_users      User[]    @relation("AccountOfficer")
+  
+  notes               UserNote[] @relation("SubjectNotes")
+  authored_notes      UserNote[] @relation("AuthorNotes")
+
+  // Admin / Staff Fields
+  role        String    @default("USER") // USER, SUPER_ADMIN, ADMIN, ANALYST, SUPPORT, OFFICER, COMPLIANCE, MARKETER
+  is_active   Boolean   @default(true)
+  last_login  DateTime?
+
+  // Affiliate System
+  referral_code String  @unique @default(cuid())
+  referred_by_id String?
+  referred_by   User?   @relation("Referrals", fields: [referred_by_id], references: [id])
+  referrals     User[]  @relation("Referrals")
+
+  created_at    DateTime  @default(now())
+  updated_at    DateTime  @updatedAt
+
+  @@index([email])
+  @@index([username])
+  @@index([investor_id])
+}
+
+model UserNote {
+  id          String   @id @default(cuid())
+  user_id     String
+  author_id   String
+  content     String
+  created_at  DateTime @default(now())
+
+  user        User     @relation("SubjectNotes", fields: [user_id], references: [id], onDelete: Cascade)
+  author      User     @relation("AuthorNotes", fields: [author_id], references: [id])
+
+  @@index([user_id])
+}
+
+model Wallet {
+  id                String   @id @default(cuid())
+  user_id           String   @unique
+  available_capital Float    @default(0)
+  currency          String   @default("USD")
+  created_at        DateTime @default(now())
+  updated_at        DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+}
+
+model Investment {
+  id                  String   @id @default(cuid())
+  user_id             String
+  deal_id             String?
+  deal_name           String   // Kept for backward compatibility or snapshotting
+  category            String   // PRIVATE_EQUITY | FIX_AND_FLIP | COMMERCIAL | LAND_DEV
+  invested_amount     Float    @default(0)
+  profit_earned_total Float    @default(0)
+  payment_plan        String   @default("FULL") // FULL or INSTALLMENT
+  amount_paid         Float    @default(0) // Tracks total actually paid (useful for installments)
+  commitment_paid     Float    @default(0)
+  is_active           Boolean  @default(true)
+  created_at          DateTime @default(now())
+  updated_at          DateTime @updatedAt
+
+  user          User           @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  deal          Deal?          @relation(fields: [deal_id], references: [id])
+  profit_ledger ProfitLedger[]
+  installments  Installment[]
+
+  @@index([user_id])
+  @@index([deal_id])
+}
+
+model Installment {
+  id              String   @id @default(cuid())
+  investment_id   String
+  amount          Float
+  due_date        DateTime
+  status          String   @default("PENDING") // PENDING, PAID, OVERDUE
+  paid_at         DateTime?
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+
+  investment      Investment @relation(fields: [investment_id], references: [id], onDelete: Cascade)
+
+  @@index([investment_id])
+}
+
+model Transaction {
+  id          String   @id @default(cuid())
+  user_id     String
+  type        String   // DEPOSIT, WITHDRAWAL, INVESTMENT, INSTALLMENT_PAYMENT, PROFIT
+  amount      Float
+  status      String   @default("COMPLETED") // COMPLETED, PENDING, FAILED
+  description String?
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  @@index([user_id])
+}
+
+model Deal {
+  id              String   @id @default(cuid())
+  name            String
+  description     String
+  category        String   // PRIVATE_EQUITY | FIX_AND_FLIP | COMMERCIAL | LAND_DEV
+  image_url       String   @default("/placeholder-property.jpg")
+  
+  funding_target  Float
+  min_investment  Float
+  base_roi        Float
+  
+  start_date      DateTime?
+  end_date        DateTime?
+  
+  duration        String?   @default("12-18 Months") // e.g. "12-18 Months"
+  duration_days   Int       @default(365) // Numeric duration for countdown calculation
+  
+  status          String   @default("DRAFT") // DRAFT, OPEN, RUNNING, RETURNING, CLOSED
+
+  investments     Investment[]
+
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+}
+
+model Ticket {
+  id          String   @id @default(cuid())
+  user_id     String
+  subject     String
+  message     String
+  status      String   @default("OPEN") // OPEN, IN_PROGRESS, CLOSED
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id])
+  messages TicketMessage[]
+}
+
+model TicketMessage {
+  id        String   @id @default(cuid())
+  ticket_id String
+  sender_id String
+  message   String
+  created_at DateTime @default(now())
+
+  ticket    Ticket   @relation(fields: [ticket_id], references: [id], onDelete: Cascade)
+  sender    User     @relation(fields: [sender_id], references: [id])
+}
+
+model AuditLog {
+  id              String   @id @default(cuid())
+  admin_id        String
+  action          String
+  target_resource String   // "User", "Deal", "Wallet", etc.
+  target_id       String?
+  details         String   // JSON string
+  ip_address      String?
+  created_at      DateTime @default(now())
+
+  admin           User     @relation(fields: [admin_id], references: [id])
+}
+
+model SystemConfig {
+  key         String   @id
+  value       String   // JSON string
+  updated_at  DateTime @updatedAt
+  updated_by  String
+}
+
+model ProfitLedger {
+  id            String   @id @default(cuid())
+  user_id       String
+  investment_id String?
+  type          String // e.g., PROFIT_CREDIT
+  amount        Float
+  occurred_at   DateTime @default(now())
+  created_at    DateTime @default(now())
+
+  user       User        @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  investment Investment? @relation(fields: [investment_id], references: [id])
+
+  @@index([user_id])
+  @@index([occurred_at])
+}
+
+model OfficerMessage {
+  id          String   @id @default(cuid())
+  sender_id   String
+  receiver_id String
+  content     String
+  read        Boolean  @default(false)
+  created_at  DateTime @default(now())
+
+  sender      User     @relation("SentOfficerMessages", fields: [sender_id], references: [id], onDelete: Cascade)
+  receiver    User     @relation("ReceivedOfficerMessages", fields: [receiver_id], references: [id], onDelete: Cascade)
+
+  @@index([sender_id, receiver_id])
+  @@index([created_at])
+}
+
+model PasswordResetToken {
+  id         String   @id @default(cuid())
+  email      String
+  token      String   @unique
+  expires_at DateTime
+  created_at DateTime @default(now())
+
+  @@index([email])
+}
+
+model ContactInquiry {
+  id         String   @id @default(cuid())
+  name       String
+  email      String
+  message    String
+  status     String   @default("UNREAD") // UNREAD, READ, REPLIED, ARCHIVED
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([email])
+  @@index([created_at])
+}
